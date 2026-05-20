@@ -226,10 +226,11 @@ pub fn lagrange_poa(num_of_keys: usize, num_assets: usize) {
     let now = Instant::now();
     let q_domain_size = prover.domain_size;
     let omega = prover.omega;
+    let mut total_zeros = 0usize;
     let inverses: Vec<Vec<BlsScalarField>> = {
-        if Path::new(cache_path).exists() {
+        if Path::new(&cache_path).exists() {
             let result = {
-                let mut cache_file = File::open(cache_path).unwrap();
+                let mut cache_file = File::open(&cache_path).unwrap();
                 let mut cache_buffer = String::new();
                 cache_file.read_to_string(&mut cache_buffer).unwrap();
                 println!("loading inverses from cache...");
@@ -237,14 +238,25 @@ pub fn lagrange_poa(num_of_keys: usize, num_assets: usize) {
             };
             
             match result {
-                Ok(inv_strs) => inv_strs
-                    .into_iter()
-                    .map(|row| {
-                        row.into_iter()
-                            .map(|s| BlsScalarField::from_str(&s).unwrap())
-                            .collect()
-                    })
-                    .collect(),
+                Ok(inv_strs) => {
+                    let inverses = inv_strs
+                        .into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|s| {
+                                    let value = BlsScalarField::from_str(&s)
+                                        .unwrap_or_else(|_| BlsScalarField::zero());
+                                    if value.is_zero() {
+                                        total_zeros += 1;
+                                    }
+                                    value
+                                })
+                                .collect()
+                        })
+                        .collect::<Vec<Vec<BlsScalarField>>>();
+                    assert_eq!(total_zeros, num_of_keys, "expected {} zeros in inverse cache data, got {}", num_of_keys, total_zeros);
+                    inverses
+                }
                 Err(err) => {
                     eprintln!("failed to parse inverses cache: {}. recomputing...", err);
                     let invs = (0..q_domain_size).into_par_iter()
