@@ -8,7 +8,7 @@ use ark_test_curves::secp256k1;
 use num_bigint::BigUint;
 
 use rayon::prelude::*;
-use std::{borrow::Borrow, collections::BTreeMap, fs::File, io::Read, mem::size_of, ops::Mul, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Instant};
+use std::{borrow::Borrow, collections::{BTreeMap, HashMap}, fs::File, io::Read, mem::size_of, ops::{Mul, Neg}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Instant};
 
 use crate::{benchmark::{AffinePoint, AffineQuadExt, AffineQuadExtPoint, PoAProverJSON, SelectorPoly, TrustSetupParams}, types::{BlsScalarField, UniPoly_381}, utils::{average, batch_open, calculate_hash, convert_to_bigints, linear_combine_polys, skip_leading_zeros_and_convert_to_bigints, BatchCheckProof, HashBox}};
 
@@ -444,7 +444,7 @@ impl Prover<'_> {
         pks: &Vec<secp256k1::G1Affine>,
         sks: &Vec<BigUint>,
         lag_comms: &Vec<Commitment<Bls12_381>>,
-        inverses: Vec<Vec<BlsScalarField>>
+        inverses: HashMap<usize, BlsScalarField>,
     ) -> Vec<(Commitment<Bls12_381>, PolyCommitProof, SigmaProtocolProof, usize)> {
         let (cm, randomness) = self.commit_to_selector();
         let omega = self.omega.clone();
@@ -505,7 +505,8 @@ impl Prover<'_> {
                         continue;
                     }
                     let numerator = s_evals[j] - s_evals[i];
-                    let term = numerator * inverses[i][j];
+                    let inv = inverses.get(&(j - i)).cloned().unwrap();
+                    let term = numerator * inv;
                     q_evals.push(term);
                 }
                 let elapsed = now.elapsed().as_micros() as u64;

@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::{BufWriter, Read, Write}, mem::size_of, path::Path, str::FromStr, time::Instant};
+use std::{collections::HashMap, fs::{self, File}, io::{BufWriter, Read, Write}, mem::size_of, path::Path, str::FromStr, sync::Mutex, time::Instant, ops::Neg};
 
 use ark_bls12_381::{Bls12_381, G1Affine};
 use ark_ec::bls12::Bls12;
@@ -226,101 +226,98 @@ pub fn lagrange_poa(num_of_keys: usize, num_assets: usize) {
     let now = Instant::now();
     let q_domain_size = prover.domain_size;
     let omega = prover.omega;
-    let mut total_zeros = 0usize;
-    let inverses: Vec<Vec<BlsScalarField>> = {
+    let inverses: HashMap<_, _> = {
         if Path::new(&cache_path).exists() {
             let result = {
                 let mut cache_file = File::open(&cache_path).unwrap();
                 let mut cache_buffer = String::new();
                 cache_file.read_to_string(&mut cache_buffer).unwrap();
                 println!("loading inverses from cache...");
-                serde_json::from_str::<Vec<Vec<String>>>(&cache_buffer)
+                serde_json::from_str::<HashMap<String, String>>(&cache_buffer)
             };
-            
+
             match result {
-                Ok(inv_strs) => {
-                    let inverses = inv_strs
+                Ok(inv_map) => {
+                    inv_map
                         .into_iter()
-                        .map(|row| {
-                            row.into_iter()
-                                .map(|s| {
-                                    let value = BlsScalarField::from_str(&s)
-                                        .unwrap_or_else(|_| BlsScalarField::zero());
-                                    if value.is_zero() {
-                                        total_zeros += 1;
-                                    }
-                                    value
-                                })
-                                .collect()
+                        .map(|(k, v)| {
+                            let omega_i = usize::from_str(&k).unwrap();
+                            let inv = BlsScalarField::from_str(&v).unwrap_or_else(|_| BlsScalarField::zero());
+                            (omega_i, inv)
                         })
-                        .collect::<Vec<Vec<BlsScalarField>>>();
-                    assert_eq!(total_zeros, num_of_keys, "expected {} zeros in inverse cache data, got {}", num_of_keys, total_zeros);
-                    inverses
+                        .collect::<HashMap<usize, BlsScalarField>>()
                 }
                 Err(err) => {
                     eprintln!("failed to parse inverses cache: {}. recomputing...", err);
-                    let invs = (0..q_domain_size).into_par_iter()
-                        .map(| i | {
-                            let omega_i = omega.pow(&[i as u64]);
-                            let mut invs = vec![];
+                    let invs = Mutex::new(HashMap::new());
+                    (0..q_domain_size).into_par_iter()
+                        .for_each(|i| {
                             for j in 0..q_domain_size {
-                                if i == j {
-                                    invs.push(BlsScalarField::zero());
+                                if j == i {
                                     continue;
                                 }
+                                let omega_i = omega.pow(&[i as u64]);
                                 let omega_j = omega.pow(&[j as u64]);
-                                let inv = (omega_j - omega_i).inverse().unwrap();
-                                invs.push(inv);
+                                let inv = if omega_j > omega_i {
+                                    (omega_j - omega_i).inverse().unwrap()
+                                } else {
+                                    (omega_i - omega_j).inverse().unwrap().neg()
+                                };
+                                invs.lock().unwrap().insert(j - i, inv);
                             }
-                            invs
-                        })
-                        .collect::<Vec<Vec<BlsScalarField>>>();
-                    
+                        });
+                    let mut invs = invs.into_inner().unwrap();
+
                     // Save to cache
-                    let inv_strs: Vec<Vec<String>> = invs.iter()
-                        .map(|row| row.iter().map(|v| v.to_string()).collect())
+                    let _ = fs::create_dir_all("./bench_data/proof_of_assets/cache");
+                    let inv_map: HashMap<String, String> = invs
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
                         .collect();
                     let cache_file = File::create(cache_path).unwrap();
                     let mut writer = BufWriter::new(cache_file);
-                    serde_json::to_writer(&mut writer, &inv_strs).unwrap();
+                    serde_json::to_writer(&mut writer, &inv_map).unwrap();
                     writer.flush().unwrap();
-                    
+
                     invs
                 }
             }
         } else {
-            let invs = (0..q_domain_size).into_par_iter()
-                .map(| i | {
-                    let omega_i = omega.pow(&[i as u64]);
-                    let mut invs = vec![];
+            let invs = Mutex::new(HashMap::new());
+            (0..q_domain_size).into_par_iter()
+                .for_each(|i| {
                     for j in 0..q_domain_size {
-                        if i == j {
-                            invs.push(BlsScalarField::zero());
+                        if j == i {
                             continue;
                         }
+                        let omega_i = omega.pow(&[i as u64]);
                         let omega_j = omega.pow(&[j as u64]);
-                        let inv = (omega_j - omega_i).inverse().unwrap();
-                        invs.push(inv);
+                        let inv = if omega_j > omega_i {
+                            (omega_j - omega_i).inverse().unwrap()
+                        } else {
+                            (omega_i - omega_j).inverse().unwrap().neg()
+                        };
+                        invs.lock().unwrap().insert(j - i, inv);
                     }
-                    invs
-                })
-                .collect::<Vec<Vec<BlsScalarField>>>();
-            
+                });
+            let invs = invs.into_inner().unwrap();
+
             // Save to cache
             let _ = fs::create_dir_all("./bench_data/proof_of_assets/cache");
-            let inv_strs: Vec<Vec<String>> = invs.iter()
-                .map(|row| row.iter().map(|v| v.to_string()).collect())
+            let inv_map: HashMap<String, String> = invs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
             let cache_file = File::create(cache_path).unwrap();
             let mut writer = BufWriter::new(cache_file);
-            serde_json::to_writer(&mut writer, &inv_strs).unwrap();
+            serde_json::to_writer(&mut writer, &inv_map).unwrap();
             writer.flush().unwrap();
-            
+
             invs
         }
     };
     let prep_inverses_cost = now.elapsed();
-    println!("preparing inverses: {:.2?}", prep_inverses_cost);
+    println!("preparing inverses: {:.2?}, size: {}", prep_inverses_cost, inverses.len());
 
     let now = Instant::now();
     let proofs = prover.lagrange_generate_proof(&pks, &sks, &lag_comms, inverses);
